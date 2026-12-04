@@ -1,0 +1,103 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>wianho · homelab notes</title>
+<meta name="description" content="Notes from a homelab: local AI on one GPU, an SSH honeypot with a live world map, and security research on my own gear. A preview of upcoming write-ups.">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+
+<header class="hero">
+  <div class="wrap">
+    <p class="prompt"><span class="dim">$</span> whoami</p>
+    <h1>wianho<span class="cursor">_</span></h1>
+    <p class="lede">I run a homelab in an apartment: one Proxmox server, one NAS and one gaming PC with a big GPU. I write down everything I build and everything that breaks. This site is where those notes go public.</p>
+    <ul class="stats">
+      <li><strong>10</strong><span>months of notes</span></li>
+      <li><strong>114</strong><span>write-ups</span></li>
+      <li><strong>81k</strong><span>words</span></li>
+      <li><strong>1</strong><span>port open to the internet</span></li>
+    </ul>
+    <p class="cta"><a href="#projects">See what's coming ↓</a></p>
+  </div>
+</header>
+
+<main class="wrap">
+
+<section class="why">
+  <h2>Why this exists</h2>
+  <p>People keep asking me two questions: <em>"what do you even do with a homelab?"</em> and <em>"what can I actually do with AI or an LLM?"</em> The honest answer is a lot, and most of it runs on hardware you might already own. This page is a preview. Each project below will get its own full write-up, including the mistakes.</p>
+</section>
+
+<section id="projects">
+  <h2>Featured projects</h2>
+
+  <article class="card ai">
+    <p class="tag">Local AI</p>
+    <h3>A private AI hub on one graphics card</h3>
+    <p>One RTX 5090 serves everything: a chat model, image generation, text-to-speech and speech-to-text. A small web hub on the server puts them all behind one login, and nothing leaves the house.</p>
+    <ul class="points">
+      <li><strong>Chat + coding:</strong> local LLMs on llama.cpp, including a 512-expert mixture-of-experts model running at ~70 tokens/sec</li>
+      <li><strong>Images:</strong> ComfyUI with Flux</li>
+      <li><strong>Voice:</strong> Kokoro text-to-speech with 11 voices, and Whisper transcription with SRT export</li>
+      <li><strong>Auto subtitles:</strong> Whisper generates subtitles for a media library of ~70 series and ~400 movies, on its own</li>
+      <li><strong>VRAM budget:</strong> chat + TTS + transcription fit in ~22 GB of 32 GB</li>
+    </ul>
+    <p class="answer"><strong>"What can I do with AI?"</strong> Transcribe meetings, subtitle home videos, read articles aloud, generate art and run a coding assistant offline. You don't need any API keys or a monthly bill.</p>
+  </article>
+
+  <article class="card honeypot">
+    <p class="tag">Security · Observability</p>
+    <h3>An SSH honeypot with a live world map</h3>
+    <p>One deliberately exposed SSH port, with logs shipped through Promtail → Loki → Grafana and GeoIP added to every failed login. The result is a real-time map of who is knocking.</p>
+    <div class="figures">
+      <div><strong>33,272</strong><span>failed passwords in the first 30 days</span></div>
+      <div><strong>~10×</strong><span>fewer attempts after tuning fail2ban</span></div>
+      <div><strong>62%</strong><span>of attacker IPs try exactly once (botnets)</span></div>
+    </div>
+    <p>Top usernames tried: <code>root</code>, <code>admin</code>, <code>user</code>, <code>support</code>, <code>ubnt</code>. New in late 2026: <code>AdminGPON</code> and <code>telecomadmin</code>, default logins on ISP fiber routers. An external scan confirmed that exactly one port answers, and nothing else in the lab is reachable from the internet.</p>
+  </article>
+
+  <article class="card research">
+    <p class="tag">Security research</p>
+    <h3>Auditing my own lab, and other people's code</h3>
+    <ul class="points">
+      <li><strong>Self-audit:</strong> a read-only review of every host found a passwordless service with root rights, a long patch backlog, and one SSH key that unlocked the whole lab. Lessons: segment, add 2FA to the hypervisor, and patch on a schedule.</li>
+      <li><strong>"172 silent nights":</strong> the backups failed every night for almost six months because cron runs with a bare <code>PATH</code>. The fix, plus a dead-man alert so silence can't hide failure again.</li>
+      <li><strong>Unofficial AI coding-tool clones:</strong> I took apart six community forks of a popular AI coding CLI. None had classic malware, but several lied about telemetry, shipped other people's credentials or used npm name-squatting. Takeaway: use the official package.</li>
+    </ul>
+  </article>
+</section>
+
+<section class="soon">
+  <h2>Coming soon</h2>
+  <ol>
+    <li>Build a local AI hub: chat, images, voice and transcription on one GPU</li>
+    <li>SSH honeypot + Grafana world map, step by step</li>
+    <li>What 90,000 failed SSH logins taught me about the internet</li>
+    <li>Automatic subtitles for your media library with local Whisper</li>
+    <li>172 silent nights: test your cron jobs with <code>env -i</code></li>
+    <li>Red-teaming my own homelab: a self-audit checklist</li>
+    <li>Single sign-on for a homelab with Traefik + Authelia</li>
+    <li>Running a giant mixture-of-experts LLM on a gaming PC</li>
+  </ol>
+</section>
+
+<section class="stack">
+  <h2>The stack</h2>
+  <p>Proxmox VE · LXC + Docker · Traefik · Authelia · Tailscale · Grafana / Loki / Promtail · fail2ban · restic · llama.cpp · ComfyUI · Whisper · Kokoro · Bazarr / Sonarr / Radarr · Plex / Jellyfin · Navidrome · BookStack for all the notes</p>
+</section>
+
+</main>
+
+<footer>
+  <div class="wrap">
+    <p>Written up from a private BookStack wiki. Sanitized before publishing: no real IPs, hostnames or credentials.</p>
+    <p><a href="https://github.com/wianho">github.com/wianho</a></p>
+  </div>
+</footer>
+
+</body>
+</html>
