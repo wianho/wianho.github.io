@@ -1,0 +1,267 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Build a private AI hub on one GPU · wianho</title>
+<meta name="description" content="Chat, vision, image generation, text-to-speech and transcription on one graphics card, behind one login. What I built, the numbers, and everything that broke.">
+<link rel="stylesheet" href="../style.css">
+</head>
+<body class="post">
+
+<nav class="top wrap"><a href="../">← wianho</a></nav>
+
+<header class="wrap post-head">
+  <p class="tag">Local AI · Article 1</p>
+  <h1>Build a private AI hub on one GPU</h1>
+  <p class="lede">Chat, vision, image generation, text-to-speech and transcription, all on one graphics card in my apartment, all behind one login page. No API keys, no monthly bill, nothing leaves the house. Here's how it's put together, what it costs in VRAM, and everything that broke along the way.</p>
+  <p class="meta">December 2026 · ~15 min read</p>
+</header>
+
+<main class="wrap article">
+
+<div class="tldr">
+  <p><strong>TL;DR</strong></p>
+  <ul>
+    <li><strong>llama.cpp</strong> in "router mode" serves several LLMs from one endpoint and swaps them on demand.</li>
+    <li><strong>Kokoro</strong> (text-to-speech) and <strong>faster-whisper</strong> (speech-to-text) are tiny FastAPI servers next to it.</li>
+    <li><strong>ComfyUI</strong> does images, but it can't share the card with a big LLM, so I switch between <em>modes</em>.</li>
+    <li>A small <strong>FastAPI gateway</strong> on a 1-CPU container serves the web pages and relays requests to the GPU box.</li>
+    <li><strong>Traefik + Authelia</strong> put one login in front of it; <strong>Tailscale</strong> makes it reachable from my phone. It is never exposed to the internet.</li>
+  </ul>
+</div>
+
+<h2>What it does</h2>
+<p>The hub is a landing page with four cards. Each card has a live status dot that checks its backend every 15 seconds:</p>
+<ul>
+  <li><strong>Chat:</strong> streaming chat with saved sessions and a model dropdown. Attach a photo and it's automatically sent to a vision model.</li>
+  <li><strong>Images:</strong> ComfyUI with Flux for text-to-image.</li>
+  <li><strong>Speak:</strong> type text, pick one of 11 voices, play or download a WAV.</li>
+  <li><strong>Transcribe:</strong> drag in an audio or video file and get text plus an SRT subtitle file.</li>
+</ul>
+<p>The same Whisper server also has a side job: it generates subtitles for my whole media library automatically (that one gets its own article).</p>
+
+<h2>The hardware</h2>
+<table>
+  <thead><tr><th>Part</th><th>What I use</th><th>Does it matter?</th></tr></thead>
+  <tbody>
+    <tr><td>GPU</td><td>RTX 5090, 32 GB VRAM</td><td>Most. VRAM decides which models fit.</td></tr>
+    <tr><td>CPU</td><td>Ryzen 7 5700X (8 cores)</td><td>Barely, once the model fits on the GPU.</td></tr>
+    <tr><td>RAM</td><td>64 GB DDR4</td><td>Helps with model loading and with ComfyUI, which pages big models through system RAM.</td></tr>
+    <tr><td>Hub host</td><td>Proxmox container: 2 vCPU, 1 GB RAM</td><td>Tiny. It only serves pages and relays requests.</td></tr>
+  </tbody>
+</table>
+<p><strong>You don't need a 5090.</strong> Everything here scales down. With a 12–16 GB card, pick a smaller model (7–14B parameters) or a more compressed quantization, and run voice and chat one at a time. The architecture stays the same; only the numbers change.</p>
+
+<h2>The architecture</h2>
+<pre class="diagram">  phone / laptop
+        │  https://ai.example.com
+        ▼
+  ┌─────────────────────┐      ┌───────────────┐
+  │ Traefik             │─────▶│ Authelia      │  "are you logged in?"
+  │ (reverse proxy)     │◀─────│ (SSO)         │
+  └─────────┬───────────┘      └───────────────┘
+            ▼
+  ┌─────────────────────┐   small container, always cheap to run
+  │ FastAPI gateway     │   serves the pages, relays API calls
+  └─────────┬───────────┘
+            ▼   LAN
+  ┌──────────────────────────────────────────────────┐
+  │ GPU box (Windows desktop, RTX 5090)              │
+  │  llama-server :11434   chat + vision (router)    │
+  │  Kokoro TTS   :8787    text → speech             │
+  │  Whisper      :8786    speech → text             │
+  │  ComfyUI      :8188    images (separate mode)    │
+  └──────────────────────────────────────────────────┘</pre>
+<p>Why split the gateway from the GPU box? The gaming PC reboots, sleeps and gets used for games. The gateway lives on the always-on server, so the login and the pages stay stable. When the GPU side is down, the status dots turn red instead of the whole site disappearing.</p>
+
+<h2>Step 1: llama.cpp in router mode</h2>
+<p><a href="https://github.com/ggml-org/llama.cpp">llama.cpp</a> ships prebuilt Windows binaries with CUDA. Its <code>llama-server</code> exposes an OpenAI-compatible API, so almost any chat UI or library can talk to it.</p>
+<p>Recent builds have a <strong>router mode</strong>: you start it without a model, give it a list of presets, and it loads whichever model a request asks for. With <code>--models-max 1</code> it keeps one model in VRAM and swaps when you pick a different one.</p>
+<pre><code>llama-server.exe --models-preset C:\AI\Models\presets.ini --models-max 1 --host 0.0.0.0 --port 11434</code></pre>
+<p>The preset file uses llama-server's flag names without the dashes. <code>[*]</code> holds the shared defaults:</p>
+<pre><code>; presets.ini
+version = 1
+
+[*]
+n-gpu-layers = 99      ; everything on the GPU
+c = 32768              ; 32k context
+temp = 0.7
+top-p = 0.8
+top-k = 20
+jinja = true
+
+[qwen3.8-27b]
+model = C:\AI\Models\Qwen3.8-27B-UD-Q5_K_M.gguf
+reasoning-budget = 0   ; no "thinking" — fast, short answers
+
+[qwen3.8-27b-thinking]
+model = C:\AI\Models\Qwen3.8-27B-UD-Q5_K_M.gguf
+
+[gemma-4-31b]          ; vision model, gets every message with an image
+model  = C:\AI\Models\gemma-4-31B\gemma-4-31B-it-qat-UD-Q4_K_XL.gguf
+mmproj = C:\AI\Models\gemma-4-31B\mmproj-F16.gguf
+reasoning-budget = 0
+batch-size = 2048      ; see "things that broke"
+ubatch-size = 2048</code></pre>
+<p>The same model file under two names (thinking on or off) is a cheap way to get two behaviours. The router treats them as separate models, so switching between them reloads the file.</p>
+<p><strong>Bind carefully.</strong> <code>--host 0.0.0.0</code> makes the server reachable from your whole LAN with no password. That's fine on a home network behind a firewall, because the only way in from outside is the gateway behind the login. Never port-forward 11434.</p>
+
+<h2>Step 2: pick a model with VRAM math</h2>
+<p>This is the part most guides skip. Write the budget down before you download 20 GB:</p>
+<table>
+  <thead><tr><th>Item</th><th>VRAM</th></tr></thead>
+  <tbody>
+    <tr><td>Card total</td><td>32 GB</td></tr>
+    <tr><td>Kokoro TTS</td><td>−1.5 GB</td></tr>
+    <tr><td>Whisper large-v2</td><td>−3 GB</td></tr>
+    <tr><td>32k context (KV cache)</td><td>−4 to 5 GB</td></tr>
+    <tr><td><strong>Left for model weights</strong></td><td><strong>~21 GB</strong></td></tr>
+  </tbody>
+</table>
+<p>A 27B model at Q5_K_M is 19.8 GB, so it fits. Q6 would push Whisper out. That's the whole decision.</p>
+<ul>
+  <li><strong>Get GGUF files, not the original weights.</strong> The official model repos are often 50+ GB of bf16 safetensors that llama.cpp can't load directly. Community quantizers (unsloth, bartowski) publish ready-to-run GGUFs.</li>
+  <li><strong>New model families may need a new llama.cpp build.</strong> Updating is just downloading the new zip. On Windows, stop the server first, because you can't replace a running .exe. Keep the old folder in case you need to roll back.</li>
+  <li><strong>"Thinking" models think by default.</strong> They spend your token budget on hidden reasoning before the visible answer. For a snappy chat page, set <code>reasoning-budget = 0</code>. A single request can also switch it off with <code>"chat_template_kwargs": {"enable_thinking": false}</code>.</li>
+</ul>
+
+<h2>Step 3: voice in and voice out</h2>
+<p>Both are small FastAPI apps on the GPU box, each under 150 lines of Python.</p>
+<p><strong>Text-to-speech: <a href="https://github.com/hexgrad/kokoro">Kokoro</a>.</strong> It's small (~1.5 GB VRAM), fast and sounds surprisingly natural. The server has <code>/voices</code>, <code>/tts</code> (text in, WAV out) and <code>/health</code>.</p>
+<p><strong>Speech-to-text: <a href="https://github.com/SYSTRAN/faster-whisper">faster-whisper</a>.</strong> The core is three lines:</p>
+<pre><code>from faster_whisper import WhisperModel
+model = WhisperModel("large-v2", device="cuda", compute_type="float16")
+segments, info = model.transcribe("meeting.mp3")</code></pre>
+<p>Load the model lazily, on the first request rather than at startup. Then the server starts instantly and only takes its ~3 GB when someone actually uses it. Each segment has start and end times, which is all you need to write an SRT file.</p>
+<p>Bonus: if you also add <code>/asr</code> and <code>/detect-language</code> routes in the format of the popular <code>whisper-asr-webservice</code>, tools like Bazarr can use your server as a subtitle provider. That's how my media library gets subtitles.</p>
+
+<h2>Step 4: images, and why "modes" exist</h2>
+<p><a href="https://github.com/comfyanonymous/ComfyUI">ComfyUI</a> runs Flux for image generation. The Flux dev model is 24 GB in bf16, and its text encoder is another ~10 GB. That doesn't fit next to a 20 GB LLM on any consumer card, so it's either chat or images, not both.</p>
+<p>Rather than fight that, I made it explicit with a few one-click scripts on the GPU box:</p>
+<table>
+  <thead><tr><th>Script</th><th>What it does</th></tr></thead>
+  <tbody>
+    <tr><td><code>ai-chat</code></td><td>Default. Stops everything else, starts the LLM router. Also the "reset" button.</td></tr>
+    <tr><td><code>ai-audio-on / off</code></td><td>Adds Kokoro + Whisper next to chat (+4.5 GB).</td></tr>
+    <tr><td><code>ai-image-on</code></td><td>Stops the LLM and starts ComfyUI.</td></tr>
+    <tr><td><code>ai-image-off</code></td><td>Stops ComfyUI and brings the LLM back.</td></tr>
+    <tr><td><code>ai-stop</code></td><td>Everything off. The card goes back to gaming.</td></tr>
+  </tbody>
+</table>
+<p>The hub has a <code>/modes</code> page with this table, so I don't have to remember it.</p>
+
+<h2>Step 5: the gateway</h2>
+<p>The gateway is a small FastAPI app on the always-on server. It serves static HTML pages (landing, chat, speak, transcribe, modes) and relays API calls to the GPU box. Here's a simplified version of the chat relay. It's the most important piece, and it includes the fix for my worst bug:</p>
+<pre><code>import json, httpx
+from fastapi import FastAPI, Request
+from fastapi.responses import StreamingResponse
+
+LLM = "http://gpu-box:11434/v1/chat/completions"
+app = FastAPI()
+
+@app.post("/api/chat")
+async def chat(req: Request):
+    body = await req.json()
+    body["stream"] = True
+
+    async def relay():
+        # long read timeout: a cold model swap can take minutes
+        timeout = httpx.Timeout(10, read=900)
+        async with httpx.AsyncClient(timeout=timeout) as client:
+            async with client.stream("POST", LLM, json=body) as r:
+                ctype = r.headers.get("content-type", "")
+                if r.status_code != 200 or "text/event-stream" not in ctype:
+                    # surface backend errors instead of silently streaming nothing
+                    err = (await r.aread()).decode(errors="replace")[:500]
+                    yield f"data: {json.dumps({'error': err})}\n\n"
+                    return
+                async for line in r.aiter_lines():
+                    if line:
+                        yield line + "\n\n"
+
+    return StreamingResponse(relay(), media_type="text/event-stream")</code></pre>
+<p>The status dots come from a <code>/api/status</code> endpoint that calls each backend's health URL (<code>/health</code> on llama-server, Kokoro and Whisper) with a short timeout and reports up or down.</p>
+<p>Nice touches that cost almost nothing:</p>
+<ul>
+  <li><strong>Automatic vision routing.</strong> If a chat message has an image, the gateway swaps the model name for the vision model. You never have to pick it from the dropdown.</li>
+  <li><strong>A model-swap loading screen.</strong> Swapping a 20 GB model takes 10 to 70 seconds. The chat page checks whether the chosen model is loaded, and if not it shows a loading panel with a tiny canvas runner game until the first token arrives. Silly, but it turns "is it broken?" into "oh, it's loading."</li>
+</ul>
+
+<h2>Step 6: one login, reachable from anywhere (but not public)</h2>
+<p>The gateway sits behind my reverse proxy, Traefik, which checks every request with Authelia, a self-hosted single sign-on server. In Traefik's file config that's one middleware:</p>
+<pre><code>http:
+  routers:
+    ai:
+      rule: Host(`ai.example.com`)
+      entryPoints: [websecure]
+      middlewares: [authelia-auth]
+      service: ai
+      tls: {}
+  services:
+    ai:
+      loadBalancer:
+        servers:
+          - url: http://10.0.0.20:8000   # the gateway container
+  middlewares:
+    authelia-auth:
+      forwardAuth:
+        address: http://authelia:9091/api/authz/forward-auth
+        trustForwardHeader: true
+        authResponseHeaders: [Remote-User, Remote-Groups]</code></pre>
+<p>On the LAN, my router's DNS sends <code>*.example.com</code> to Traefik. Away from home, <a href="https://tailscale.com">Tailscale</a> does the same job: one machine advertises the home subnet, and split DNS sends the domain to the home router. My phone on cellular can open the hub, but nobody on the internet can even see it.</p>
+
+<h2>The numbers</h2>
+<table>
+  <thead><tr><th>What</th><th>Measured</th></tr></thead>
+  <tbody>
+    <tr><td>Qwen3.8-27B Q5_K_M generation</td><td>~68 tokens/sec</td></tr>
+    <tr><td>Model swap: warm / cold</td><td>~10 s / ~70 s</td></tr>
+    <tr><td>Chat + TTS + Whisper resident</td><td>~22–24 GB of 32 GB</td></tr>
+    <tr><td>Gemma 4 31B with vision</td><td>~25 GB, first token ~10 s with an image</td></tr>
+    <tr><td>Gateway container</td><td>2 vCPU, 1 GB RAM, mostly idle</td></tr>
+  </tbody>
+</table>
+
+<h2>Things that broke</h2>
+<p>This section is the real value. Every item cost me at least an evening.</p>
+<ol class="broke">
+  <li><strong>Image uploads "did nothing."</strong> Text chat worked, but a photo gave an empty reply. The vision model was crashing on any image over ~512 tokens, which is about one normal screenshot. Gemma's vision encoder needs the whole image in one batch, and the default batch is 512. My tests had used a tiny image. <em>Fix:</em> <code>batch-size</code> and <code>ubatch-size</code> = 2048. <em>Why it was invisible:</em> the router answered "200 OK" with a plain-text error, and my gateway only forwarded lines starting with <code>data:</code>, so it quietly streamed nothing. That's why the relay above checks the content type.</li>
+  <li><strong>"Request cancelled while waiting for model."</strong> A 32B model's cold load took 2.5 minutes, and the gateway's 120-second timeout gave up first. <em>Fix:</em> 900-second read timeout.</li>
+  <li><strong>The configured default model didn't matter.</strong> In single-model mode llama-server ignores the model name and serves whatever is loaded. My config pointed at a model I'd deleted months earlier, and nothing noticed. Router mode is where the name starts to matter.</li>
+  <li><strong>Windows batch files are a minefield.</strong>
+    <ul>
+      <li><code>start</code> plus <code>cmd /c</code> plus <code>^</code> line continuations silently broke the launch. Keep the whole command on one line.</li>
+      <li><code>timeout /t</code> fails when there's no console. Use <code>ping -n 3 127.0.0.1 &gt;nul</code> as the sleep instead.</li>
+      <li>Don't kill "all python.exe" to stop a service, because other tools run Python too. Match on the script name in the command line.</li>
+    </ul>
+  </li>
+  <li><strong>File uploads need <code>python-multipart</code>.</strong> FastAPI won't accept a form upload without it. My gateway container had no direct internet, so I downloaded the wheel on another machine and copied it over.</li>
+  <li><strong>The plan said 8 GB, reality said 24.</strong> My notes claimed a small 4B Flux model. What was actually on disk was full Flux dev. Check what's really installed before trusting your own docs.</li>
+</ol>
+
+<h2>So, what can you actually do with it?</h2>
+<ul class="uses">
+  <li>Transcribe a meeting, lecture or voice memo, then ask the LLM to summarize it.</li>
+  <li>Generate subtitles for home videos or a whole media library.</li>
+  <li>Have articles or your own drafts read aloud while you do something else.</li>
+  <li>Snap a photo of an error message, a wiring diagram or a menu in another language, and ask about it.</li>
+  <li>Run a coding assistant that never sends your code anywhere.</li>
+  <li>Make art, wallpapers and placeholder images for projects.</li>
+  <li>Learn how all of this works under the hood, which is the real payoff.</li>
+</ul>
+
+<h2>What's next</h2>
+<p>Video generation is the next mode to add. Meanwhile, coming up on this site: the <strong>SSH honeypot world map</strong> and <strong>automatic subtitles with local Whisper</strong>. See the <a href="../#projects">full list</a>.</p>
+
+</main>
+
+<footer>
+  <div class="wrap">
+    <p>Hostnames and IPs in examples are placeholders. Written up from my private homelab wiki.</p>
+    <p><a href="../">← back to wianho</a> · <a href="https://github.com/wianho">github.com/wianho</a></p>
+  </div>
+</footer>
+
+</body>
+</html>
